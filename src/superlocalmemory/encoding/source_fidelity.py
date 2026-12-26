@@ -31,7 +31,7 @@ import re
 from dataclasses import dataclass
 
 from superlocalmemory.encoding.assertion_support import assertion_reasons
-from superlocalmemory.encoding.speaker_spans import normalized_spans
+from superlocalmemory.encoding.speaker_spans import normalized_spans, speaker_spans
 from superlocalmemory.encoding.typed_values import (
     ISO_DATE_TOKEN_RE,
     bare_numbers,
@@ -54,6 +54,8 @@ _NUMERIC_DATE_RE = re.compile(
     r"(?<![\d.])(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}\.\d{1,2}\.\d{4})"
     r"(?![\d.]*\d)"
 )
+#: The "[Name]: " that ``coverage_facts`` puts before a named speaker's sentence.
+_SPEAKER_LABEL_RE = re.compile(r"\[([\w -]+)\]:\s+")
 _NEGATION_RE = re.compile(
     r"\bno\b(?!\s*[,.!?])|"  # "no approval", not the discourse "No, we ..."
     r"\b(?:never|not|without|none|nobody|nothing|neither|nor|cannot|unless|"
@@ -409,6 +411,25 @@ def _check_polarity(fact: str, source: str) -> list[str]:
     return reasons
 
 
+def _is_labelled_quote(fact: str, source: str) -> bool:
+    """Whether *fact* is "[Name]: text" and Name said exactly that text.
+
+    ``coverage_facts`` stores uncovered source sentences this way. The label is
+    not part of the sentence, so a plain span search misses it. The text must be
+    in that speaker's own turn: the same words under another name still fail.
+    """
+    from superlocalmemory.encoding.source_spans import exact_span
+
+    label = _SPEAKER_LABEL_RE.match(fact)
+    if label is None:
+        return False
+    name, text = label.group(1).casefold(), fact[label.end() :].strip()
+    return bool(text) and any(
+        span.speaker.casefold() == name and exact_span(text, span.text) is not None
+        for span in speaker_spans(source, "")
+    )
+
+
 def check_fact_against_source(
     fact_text: str, source_text: str, *, reference_date: str | None = None
 ) -> FidelityReport:
@@ -422,7 +443,7 @@ def check_fact_against_source(
     dated_source = _best_sentence(fact, source) or source
     from superlocalmemory.core.source_excerpt import is_source_excerpt
 
-    if is_source_excerpt(fact, source):
+    if is_source_excerpt(fact, source) or _is_labelled_quote(fact, source):
         return FidelityReport(ok=True)
     reasons = _check_dates(fact, dated_source, reference_date) + _check_numbers(fact, source)
     normalized_source = "\n".join(normalized_spans(source))
