@@ -678,7 +678,17 @@ def _generate_summary(
     result: str | None = None
     generated_by = "extractive"
 
-    if mode == "b":
+    if mode == "b" and _uses_openai_style_local(config):
+        # Mode B on llama.cpp, LM Studio or vLLM: these have no /api/generate,
+        # so use the configured provider, as fact extraction already does.
+        result = _vet(
+            _summarize_with_cloud_llm(entity_name, facts, config), "Local LLM",
+        )
+        if result:
+            # "ollama" is the stored value for any local model: the table's CHECK
+            # allows only extractive, ollama, cloud and migrated.
+            generated_by = "ollama"
+    elif mode == "b":
         result = _vet(_summarize_with_ollama(entity_name, facts, config), "Ollama")
         if result:
             generated_by = "ollama"
@@ -706,6 +716,15 @@ def _generate_summary(
         result = result[:_MAX_CONSOLIDATED_CHARS - 3] + "..."
 
     return result, generated_by
+
+
+def _uses_openai_style_local(config: object | None) -> bool:
+    """Whether Mode B's configured provider is something other than Ollama.
+
+    An empty provider keeps the old Ollama default.
+    """
+    provider = getattr(getattr(config, "llm", None), "provider", "") or ""
+    return provider not in ("", "ollama")
 
 
 def _summarize_with_ollama(
@@ -764,7 +783,7 @@ def _summarize_with_cloud_llm(
     facts: list,
     config: object | None = None,
 ) -> str | None:
-    """Mode C: Summarize using the user's configured cloud LLM provider."""
+    """Summarize with the configured provider: Mode C, or a non-Ollama Mode B."""
     if not config or not hasattr(config, 'llm'):
         return None
 
@@ -795,7 +814,7 @@ def _summarize_with_cloud_llm(
         text = response.strip() if response else None
         return text if text and len(text) > 50 else None
     except Exception as exc:
-        logger.warning("Cloud LLM summarization failed: %s", exc)
+        logger.warning("Configured LLM summarization failed: %s", exc)
         return None
 
 
